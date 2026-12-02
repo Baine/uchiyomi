@@ -25,6 +25,9 @@ const CHAPTER_FILE = /\.(cbz|cbr|zip|rar|pdf)$/i;
 const OURS = /^Chapter -?\d+(?:\.\d+)?\.cbz$/;
 const MAX_DEPTH = 12;
 const MAX_ENTRIES = 500_000;
+// On a large library this walk takes minutes on a network mount; Health must not wait for it. Past the budget
+// the census is a floor, which the card already says (`missing.truncated`).
+const BUDGET_MS = 20_000;
 const CACHE_MS = 5 * 60_000;
 /**
  * A file this much older than the last scan's start may still have landed during it: a NAS stamps a file's
@@ -86,7 +89,7 @@ export interface Census {
   noScan: boolean;
   /** The last scan stopped at its folder cap: some folders were never looked into. */
   scanCapped: boolean;
-  /** Stopped at MAX_ENTRIES: the counts are a floor. */
+  /** Stopped at MAX_ENTRIES or the time budget: the counts are a floor. */
   truncated: boolean;
 }
 
@@ -186,8 +189,10 @@ async function takeCensus(root: string, fsx: WalkFs): Promise<Census> {
   const unreadable: Census['unreadable'] = [];
   let entries = 0;
   let truncated = false;
+  const deadline = Date.now() + BUDGET_MS;
   const walk = async (abs: string, rel: string, depth: number): Promise<void> => {
     if (depth > MAX_DEPTH || truncated) return;
+    if (Date.now() > deadline) { truncated = true; return; }
     const listing = await listDir(abs, fsx);
     if (listing.error) {
       if (listing.error !== 'ENOENT') unreadable.push({ folder: rel, error: listing.error });
