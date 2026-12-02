@@ -32,7 +32,6 @@ const host: SourceHost = {
   },
   proxyFetch: (proxy, url, init) => undiciFetch(url, { ...(init as any), dispatcher: agentFor(proxy) }),
 };
-};
 
 function isAdapter(x: any): x is SourceAdapter {
   return !!x && typeof x.id === 'string' && typeof x.name === 'string' &&
