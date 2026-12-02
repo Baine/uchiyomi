@@ -185,20 +185,35 @@ export async function altTitleRows(seriesId: string): Promise<AltTitleRow[]> {
 export async function namesOfMany(ids: readonly string[], by: 'id' | 'folder' = 'id'): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
   if (!ids.length) return out;
-  const rows = await q<{ key: string; name: string }>(
+  // Own names and the other editions' names are two reads, not one OR-join over the whole library: the OR kept the
+  // planner from using lib_series_work_idx and cost minutes on a 194k-series library (health, Discover's rebuild).
+  const own = await q<{ key: string; name: string }>(
     `SELECT me.${by} AS key, x.name
        FROM lib_series me
-       JOIN lib_series m ON m.id = me.id OR (me.work_id IS NOT NULL AND m.work_id = me.work_id AND m.merged_into IS NULL AND ${samePrivacyDomainSql('me','m')})
-       LEFT JOIN series_overrides o ON o.series_id = m.id
+       LEFT JOIN series_overrides o ON o.series_id = me.id
       CROSS JOIN LATERAL (
-        VALUES (m.title, CASE WHEN m.id = me.id THEN 0 ELSE 3 END), (o.title, CASE WHEN m.id = me.id THEN 1 ELSE 3 END)
+        VALUES (me.title, 0), (o.title, 1)
         UNION ALL
-        SELECT a.title, CASE WHEN m.id = me.id THEN 2 ELSE 3 END
-          FROM series_alt_titles a WHERE a.series_id = m.id AND a.removed_at IS NULL
+        SELECT a.title, 2 FROM series_alt_titles a
+         WHERE a.series_id = me.id AND a.removed_at IS NULL
       ) AS x(name, rank)
       WHERE me.${by} = ANY($1::text[]) AND x.name IS NOT NULL AND btrim(x.name) <> ''
       ORDER BY me.${by}, x.rank, x.name`, [[...ids]]);
-  for (const r of rows) {
+  const editions = await q<{ key: string; name: string }>(
+    `SELECT me.${by} AS key, x.name
+       FROM lib_series me
+       JOIN lib_series m ON me.work_id IS NOT NULL AND m.work_id = me.work_id
+        AND m.merged_into IS NULL AND m.id <> me.id AND ${samePrivacyDomainSql('me','m')}
+       LEFT JOIN series_overrides o ON o.series_id = m.id
+      CROSS JOIN LATERAL (
+        VALUES (m.title, 3), (o.title, 3)
+        UNION ALL
+        SELECT a.title, 3 FROM series_alt_titles a
+         WHERE a.series_id = m.id AND a.removed_at IS NULL
+      ) AS x(name, rank)
+      WHERE me.${by} = ANY($1::text[]) AND x.name IS NOT NULL AND btrim(x.name) <> ''
+      ORDER BY me.${by}, x.name`, [[...ids]]);
+  for (const r of [...own, ...editions]) {
     const list = out.get(r.key) ?? [];
     if (!list.includes(r.name)) list.push(r.name);
     out.set(r.key, list);

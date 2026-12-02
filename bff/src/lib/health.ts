@@ -32,7 +32,7 @@ import { CHAPTER_RETRY_CAP } from './updater';
 import { finishDownloadsOn, REFUSAL_RETRY_CAP } from './finishDownloads';
 import { diagnose, currentError, type DiagnosisCode } from './sourceDiagnosis';
 import { currentFailures, isRateLimit, openFailures, stageLines, type Stage, type StageLine, type Stages } from './sourceEvidence';
-import { haveNumbers, impossibleLimit, listedWholeNumbers, median, plausibleNumbers } from './libraryNumbers';
+import { haveNumbersMany, impossibleLimit, listedWholeNumbers, median, plausibleNumbers } from './libraryNumbers';
 import { atHiddenNumber } from './noticeChapters';
 import { specialName } from './specialChapters';
 import { slowStreakNow } from './sourceHealth';
@@ -400,12 +400,13 @@ async function heldBySeries(): Promise<HeldSeries[]> {
   const archiving = await archiveHoles(undefined, CHAPTER_RETRY_CAP);
   // And every series' listed numbers, one grouped read: a hole no source lists is no missing chapter (fill.ts splitListed).
   const listedBy = await listedWholeNumbers();
+  const numbersBy = await haveNumbersMany(series.map((s) => s.id));
   const out: HeldSeries[] = [];
   for (const s of series) {
     out.push({
       id: s.id,
       title: s.title,
-      numbers: await haveNumbers(s.id),
+      numbers: numbersBy.get(s.id) ?? [],
       gapsCheckedAt: s.gaps_checked_at,
       gapsResult: s.gaps_result ?? null,
       autoUpdate: s.auto_update !== false,

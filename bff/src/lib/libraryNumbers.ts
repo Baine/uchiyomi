@@ -66,26 +66,36 @@ import { rangeEnd } from './chapterRanges';
  * 9001 on the outliers card. The hidden numbers that do count as held are haveNumbers' (below), not this SELECT's:
  * they depend on the rest being plausible, which is a rule over the whole set.
  */
-export const HAVE_SQL = (alias = 'b'): string =>
-  `SELECT COALESCE(o.number, ${alias}.number)::float8 AS number
+const haveSql = (alias: string, many: boolean): string => {
+  const where = (a: string) => `${a}.series_id = ${many ? 'ANY($1)' : '$1'}`;
+  const bookSel = many ? `${alias}.series_id AS series_id, ` : '';
+  const postSel = many ? 'hole.series_id AS series_id, ' : '';
+  const listedSel = many ? 'ln.series_id AS series_id, ' : '';
+  return `SELECT ${bookSel}COALESCE(o.number, ${alias}.number)::float8 AS number
      FROM lib_books ${alias} LEFT JOIN book_overrides o ON o.book_id = ${alias}.id${hiddenNumbersActive() ? `
      JOIN lib_series hb_s ON hb_s.id = ${alias}.series_id` : ''}
-    WHERE ${alias}.series_id = $1 AND ${heldBooks(alias)}${hiddenNumbersActive() ? ` AND NOT ${bookHiddenNumber('hb_s', alias, 'o')}` : ''}
+    WHERE ${where(alias)} AND ${heldBooks(alias)}${hiddenNumbersActive() ? ` AND NOT ${bookHiddenNumber('hb_s', alias, 'o')}` : ''}
    UNION ALL
-   SELECT generate_series(floor(${alias}.number)::numeric + 1, floor(${rangeEnd(alias, 'o')})::numeric)::float8 AS number
+   SELECT ${bookSel}generate_series(floor(${alias}.number)::numeric + 1, floor(${rangeEnd(alias, 'o')})::numeric)::float8 AS number
      FROM lib_books ${alias} LEFT JOIN book_overrides o ON o.book_id = ${alias}.id
-    WHERE ${alias}.series_id = $1 AND ${heldBooks(alias)} AND ${rangeEnd(alias, 'o')} IS NOT NULL
+    WHERE ${where(alias)} AND ${heldBooks(alias)} AND ${rangeEnd(alias, 'o')} IS NOT NULL
    UNION ALL
-   SELECT hole.number::float8 AS number
+   SELECT ${postSel}hole.number::float8 AS number
      FROM series_post_numbers hole JOIN lib_series hs ON hs.id = hole.series_id
-    WHERE hole.series_id = $1 AND hole.gone_at IS NOT NULL AND hs.numbering = 'posting_order'
+    WHERE ${where('hole')} AND hole.gone_at IS NOT NULL AND hs.numbering = 'posting_order'
       AND hole.source_id = COALESCE(hs.numbering_source, hs.source_id)${noticesActive() ? `
    UNION ALL
-   SELECT ln.number::float8 AS number
+   SELECT ${listedSel}ln.number::float8 AS number
      FROM series_listing ln JOIN lib_series lns ON lns.id = ln.series_id
-    WHERE ln.series_id = $1 AND ${listedNoticeHidden('lns', 'ln')}
+    WHERE ${where('ln')} AND ${listedNoticeHidden('lns', 'ln')}
       AND NOT EXISTS (SELECT 1 FROM lib_books lb LEFT JOIN book_overrides lo ON lo.book_id = lb.id
                        WHERE lb.series_id = ln.series_id AND COALESCE(lo.number, lb.number) = ln.number AND ${heldBooks('lb')})` : ''}`;
+};
+
+export const HAVE_SQL = (alias = 'b'): string => haveSql(alias, false);
+
+/** HAVE_SQL for many series in one read: `$1` is a text[]; every row carries its `series_id`. */
+export const HAVE_MANY_SQL = (alias = 'b'): string => haveSql(alias, true);
 
 /**
  * The held numbers of one series, finite and unsorted -- what gapsOf, assess and the outlier check take. With the
@@ -94,18 +104,44 @@ export const HAVE_SQL = (alias = 'b'): string =>
  * hiddenChapters.int.test.ts finds 13 on the gaps card; by taking every hidden number, it finds 11-14 there for the
  * hidden 15.
  */
+function withHiddenNumbers(held: number[], hidden: number[]): number[] {
+  if (!hidden.length || held.length < 2) return held;
+  const range = plausibleNumbers(held);
+  const lo = Math.min(...range);
+  const hi = Math.max(...range);
+  const have = new Set(held);
+  return [...held, ...hidden.filter((n) => n > lo && n < hi && !have.has(n))];
+}
+
 export async function haveNumbers(seriesId: string): Promise<number[]> {
   const rows = await q<{ number: number }>(HAVE_SQL(), [seriesId]);
   const held = rows.map((r) => Number(r.number)).filter((n) => Number.isFinite(n));
   if (!hiddenNumbersActive() || held.length < 2) return held;
   const row = await one<{ hidden: number[] | null }>('SELECT hidden_numbers AS hidden FROM lib_series WHERE id = $1', [seriesId]);
   const hidden = (row?.hidden ?? []).map(Number).filter((n) => Number.isFinite(n) && n === Math.floor(n));
-  if (!hidden.length) return held;
-  const range = plausibleNumbers(held);
-  const lo = Math.min(...range);
-  const hi = Math.max(...range);
-  const have = new Set(held);
-  return [...held, ...hidden.filter((n) => n > lo && n < hi && !have.has(n))];
+  return withHiddenNumbers(held, hidden);
+}
+
+/** haveNumbers for many series in one round trip: Health read every series one at a time, and at 194k that is minutes. */
+export async function haveNumbersMany(seriesIds: readonly string[]): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
+  if (!seriesIds.length) return out;
+  const rows = await q<{ series_id: string; number: number }>(HAVE_MANY_SQL(), [seriesIds as string[]]);
+  for (const r of rows) {
+    const n = Number(r.number);
+    if (!Number.isFinite(n)) continue;
+    const list = out.get(r.series_id) ?? [];
+    list.push(n);
+    out.set(r.series_id, list);
+  }
+  if (!hiddenNumbersActive()) return out;
+  const hiddenRows = await q<{ id: string; hidden: number[] | null }>(
+    'SELECT id, hidden_numbers AS hidden FROM lib_series WHERE id = ANY($1) AND hidden_numbers IS NOT NULL',
+    [seriesIds as string[]],
+  );
+  const hidden = new Map(hiddenRows.map((r) => [r.id, (r.hidden ?? []).map(Number).filter((n) => Number.isFinite(n) && n === Math.floor(n))]));
+  for (const [id, held] of out) out.set(id, withHiddenNumbers(held, hidden.get(id) ?? []));
+  return out;
 }
 
 /** percentile_cont(0.5), in JS: the interpolated median, so this check and the SQL it replaced agree. */
