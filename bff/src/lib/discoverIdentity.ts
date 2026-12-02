@@ -35,7 +35,7 @@ export interface ItemRef { source: string; sourceId: string; title: string; auth
 export interface LibraryIndex {
   byPair: Map<string, Held[]>;
   byName: Map<string, Held[]>;
-  /** A title with its leading `[creator]` set aside, keyed with each creator name it carries. */
+  /** A title with its leading `[creator]` set aside, keyed with each creator name it carries, plus an empty key for listings that omit the creator. */
   byBare: Map<string, Held[]>;
   byWork: Map<string, Held[]>;
 }
@@ -181,7 +181,11 @@ async function buildIndex(): Promise<LibraryIndex> {
     // The same title with its `[creator]` group set aside, under every name the creator goes by: a source that lists
     // the bare title (and names the creator) then finds the series the CCDC06 import stored under the prefixed one.
     const bare = bareKey(s.title);
-    if (bare) for (const c of creatorKeys(s.author, s.title)) add(byBare, `${bare}\u0001${c}`, held.get(s.id));
+    if (bare) {
+      // No creator: a list result that omits the author can still match a long bare title, but only when it names one work.
+      add(byBare, `${bare}\u0001`, held.get(s.id));
+      for (const c of creatorKeys(s.author, s.title)) add(byBare, `${bare}\u0001${c}`, held.get(s.id));
+    }
   }
   // Each followed source: the series it follows there, and the name it goes by there -- often not the main source's.
   const followers = await q<{ series_id: string; source_id: string; source_series_id: string | null; title: string | null }>(
@@ -242,11 +246,18 @@ export function heldFor(idx: LibraryIndex, it: ItemRef): Held[] {
   // and `This Is Common Sense in the Countryside!` are the same gallery, but a bare title alone is not enough.
   const bare = bareKey(it.title);
   if (bare) {
+    const creators = creatorKeys(it.author, it.title);
     const found = new Map<string, Held>();
-    for (const c of creatorKeys(it.author, it.title)) {
+    for (const c of creators) {
       for (const h of idx.byBare.get(`${bare}\u0001${c}`) ?? []) found.set(h.id, h);
     }
     if (found.size) return withoutConflictingPairs(idx, it, [...found.values()]);
+    // Some LATEST listings omit the creator (HentaiNexus). With none to agree on, a bare title is enough only when it
+    // names exactly one work; two circles' "Summer" is ambiguous and stays unowned.
+    if (!creators.size && bare.length >= MIN_OTHER_NAME_KEY) {
+      const any = idx.byBare.get(`${bare}\u0001`) ?? [];
+      if (new Set(any.map((h) => h.work)).size === 1) return withoutConflictingPairs(idx, it, any);
+    }
   }
   const w = workForKey(k);
   return withoutConflictingPairs(idx, it, (w && idx.byWork.get(w)) || []);

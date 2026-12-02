@@ -52,6 +52,22 @@ test('a prefixed title and its bare one are the same series when a creator agree
     'the same bare title by another creator is another series');
 });
 
+test('a listing that omits the creator still matches one long bare title, never two', async () => {
+  const { bareKey, heldFor, noIndex } = await load();
+  const prefixed = '[Ogon Shinshi Club] Loner’s Down for My Dick';
+  const bare = 'Loner’s Down for My Dick';
+  const idx = noIndex();
+  idx.byBare.set(`${bareKey(prefixed)}\u0001`, [held('L')]);
+  assert.deepEqual(heldFor(idx, { source: 'hentainexus', sourceId: '236007', title: bare }).map((h) => h.id), ['L'],
+    'the LATEST row carries no author, but only one work answers');
+  idx.byBare.set(`${bareKey(prefixed)}\u0001`, [held('L'), held('M')]);
+  assert.deepEqual(heldFor(idx, { source: 'hentainexus', sourceId: '236007', title: bare }), [],
+    'two works with the same bare title prove nothing');
+  idx.byBare.set('summer\u0001', [held('S')]);
+  assert.deepEqual(heldFor(idx, { source: 'hentainexus', sourceId: '1', title: 'Summer' }), [],
+    'a short bare title alone is not enough');
+});
+
 test('the key a card folds by: the held work, else its name, never empty', async () => {
   const { workOf, noIndex } = await load();
   const idx = noIndex();
