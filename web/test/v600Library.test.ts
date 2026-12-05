@@ -335,7 +335,7 @@ test('the tags are squared and mirror in Arabic, and the select bubble no longer
   const picking = mounted(createElement(SeriesTile, { series: fav, selectable: true, selected: true }));
   assert.match(picking, /<span class="absolute start-1\.5 top-9 z-10 rounded-full bg-black\/55/, 'the select bubble covers the heart');
   assert.match(mounted(createElement(SeriesTile, { series: fav })), /<span class="absolute start-1\.5 top-1\.5 z-10 rounded-full bg-black\/55/);
-  assert.match(picking, /<button type="button" aria-pressed="true" class="group block w-full text-start">/, 'a selected tile does not say so');
+  assert.match(picking, /<button type="button" aria-pressed="true" class="series-tile group block w-full text-start">/, 'a selected tile does not say so');
 });
 
 test('the card\'s ⋯: a mouse\'s way to the card menu, beside the link (never in it), and not while selecting', () => {

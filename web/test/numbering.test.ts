@@ -262,7 +262,7 @@ test('the numbering route\'s two busy answers and its missing plan are each said
   assert.equal(pendingLine({ error: 'English', errorSaid: { code: 'renumber.onDisk', params: { file: 'Chapter 21.cbz' } } }), 'Chapter 21.cbz is already on disk',
     'a coded refused apply is said as its English');
   const settings = code(read('components/ExtensionSettings.tsx'));
-  assert.match(settings, /\{prefErrorText\(error, tr\('The extension engine did not answer\. Try again in a moment\.'\)\)\}/, 'the settings sheet shows the server\'s English');
+  assert.match(settings, /prefErrorText\(error, kind === 'pack' \? tr\('Could not load these settings\.'\) : tr\('The extension engine did not answer\. Try again in a moment\.'\)\)/, 'the settings sheet shows the server\'s English');
   assert.match(settings, /toast\(\.\.\.errorNoticeOf\(e, prefErrorText\(e, tr\('Could not change that setting'\)\)\)\)/);
   // The renumber warning names no {source}: a name the engine did not send read "from  that uses", and "its numbers"
   // read as posting order's too (i18n pass 2). Reintroduce the {source} sentence: the second assertion names it.

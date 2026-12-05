@@ -15198,6 +15198,119 @@ paths:
           description: "`not_found`: no such Replace review, proposal or series, or a series this admin may not see"
         "409":
           description: "`decided` (with `state`); a follow's refusals: `posting_order`, `source_unavailable`, `language_differs` (with `edition`), `full`; a switch's: `moved` (the series is no longer on the replaced source), `busy`, `renumber_pending`, `not_followed`, `is_main`. With `messageSaid` (Said, as the main-source route's) where the refusal has a code."
+  /api/admin/sources/{id}/preferences:
+    get:
+      tags:
+        - admin
+      summary: "A source pack's own settings, stored by Uchiyomi (since v0.54.0)."
+      operationId: getApiAdminSourcesIdPreferences
+      description: >-
+        Requires an admin account and a token carrying the admin scope. Scopes only ever restrict. A source pack has
+        no extension engine screen, so its declared preferences are stored here. Answers `{ source { id, name, lang,
+        pkgName: null, extensionName: null }, siblings: [], preferences, usedBy, renumbers }`. Every pack answers with
+        the server-owned `autoUpdate` switch first; `usedBy` counts the library's series from this source and
+        `renumbers` those a numbering change would renumber.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The source pack's adapter id.
+          schema:
+            type: string
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: "OK: { source, siblings, preferences, usedBy, renumbers }"
+        "401":
+          description: Not authenticated
+        "403":
+          description: "Forbidden: token scope, account permission or age limit"
+        "404":
+          description: "`unknown_source`: no such pack, or a source that does not answer settings here"
+    post:
+      tags:
+        - admin
+      summary: "Change one of a source pack's settings, addressed by key."
+      operationId: postApiAdminSourcesIdPreferences
+      description: >-
+        Requires an admin account and a token carrying the admin scope. Scopes only ever restrict. Body `{ key, value }`.
+        The value is validated against the pack's declaration (booleans, strings up to 4096 characters, or up to 200
+        choices of 512 characters), never a generic union. The server-owned `autoUpdate` switch is audited as
+        `source.auto_update`; other settings as `source.pack_pref`, a text or secret value by its length only. A changed
+        value clears the source's detail cache; a numbering setting marks the affected series for a remap. Answers
+        `{ ok, changed, applied, remap, preferences, usedBy, renumbers }`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, value]
+              properties:
+                key: { type: string, minLength: 1, maxLength: 128 }
+                value:
+                  oneOf:
+                    - type: boolean
+                    - type: string
+                      maxLength: 4096
+                    - type: array
+                      maxItems: 200
+                      items: { type: string, maxLength: 512 }
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: "OK: { ok, changed, applied, remap, preferences, usedBy, renumbers }"
+        "400":
+          description: "`bad_request`, `unknown_pref` or `bad_value`"
+        "401":
+          description: Not authenticated
+        "403":
+          description: "Forbidden: token scope, account permission or age limit"
+        "404":
+          description: "`unknown_source`"
+  /api/admin/sources/{id}/preferences/{key}:
+    delete:
+      tags:
+        - admin
+      summary: "Clear one of a source pack's settings, falling back to the pack's own configuration."
+      operationId: deleteApiAdminSourcesIdPreferencesKey
+      description: >-
+        Requires an admin account and a token carrying the admin scope. Scopes only ever restrict. After the clear the
+        pack falls back to its environment, `.uchi.env` or in-file constant. Clearing `autoUpdate` switches it back on,
+        audited as `source.auto_update_reset`; another setting is audited as `source.pack_pref_reset`. Answers
+        `{ ok, changed, applied, remap, preferences, usedBy, renumbers }`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: "OK: { ok, changed, applied, remap, preferences, usedBy, renumbers }"
+        "400":
+          description: "`unknown_pref`"
+        "401":
+          description: Not authenticated
+        "403":
+          description: "Forbidden: token scope, account permission or age limit"
+        "404":
+          description: "`unknown_source`"
   /api/admin/sources/{id}/replace-preview:
     get:
       tags:

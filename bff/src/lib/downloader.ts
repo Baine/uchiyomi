@@ -3,8 +3,11 @@
 // session cookies for the binary image fetches (FlareSolverr itself can't return binaries).
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const AdmZip = require('adm-zip');
-import { mkdir, readdir, stat, statfs } from 'fs/promises';
-import { join, dirname, posix } from 'path';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const StreamZip = require('node-stream-zip');
+import { mkdir, readdir, stat, statfs, writeFile, unlink } from 'fs/promises';
+import { join, dirname, basename, posix } from 'path';
+import { randomBytes } from 'crypto';
 import sharp from 'sharp';
 import { getSource, SourceAdapter, SourceChapter, SourceSeries } from './sources';
 import { cfSession } from './sources/flaresolverr';
@@ -19,7 +22,7 @@ import { drawGap } from './archivePace';
 import { pageName, placeholderPng, PARTIAL_MANIFEST, type PartialManifest } from './partial';
 import { realContainedPath } from './fsGuard';
 import { adultSourceSeries } from './ageRating';
-import { MAX_ARCHIVE_BYTES, MAX_META_BYTES, MAX_PAGE_BYTES } from './archiveCaps';
+import { MAX_ARCHIVE_BYTES, MAX_META_BYTES, MAX_PAGE_BYTES, zipEntryCapped } from './archiveCaps';
 import { fetchFollowingPublic, readCapped } from './safeFetch';
 import { isSwAdapterId } from './sources/suwayomi/sources';
 import { numKey } from './postingOrder';
@@ -872,37 +875,50 @@ async function fetchArchive(
     void noteStage(input.sourceId, 'images', 'fail', { error: `archive download failed (HTTP ${r.status})` });
     throw Object.assign(new Error(`archive download failed (HTTP ${r.status})`), { status, blockStatus: status });
   }
-  const zip = new AdmZip(await readCapped(r, MAX_ARCHIVE_BYTES));
-  const names = new Set(zip.getEntries().map((e: { entryName: string; isDirectory: boolean }) => e.entryName.toLowerCase()));
-  for (const f of archived.files ?? []) {
-    if (names.has(f.name.toLowerCase())) continue;
-    const fr = await fetchFollowingPublic(f.url, { headers, signal: AbortSignal.timeout(45000) }, { exemptFirst: (t) => !!src.localImages });
-    // A sidecar that will not come is not a lost chapter: the archive itself is already in hand.
-    if (fr.ok) zip.addFile(f.name, await readCapped(fr, MAX_META_BYTES));
-  }
-  const pages = zip.getEntries().filter((e: { entryName: string; isDirectory: boolean }) => !e.isDirectory && /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(e.entryName)).length;
-  if (!pages) {
-    await reportFail(input.sourceId, 'down', 'archive holds no pages');
-    throw new Error('archive holds no pages');
-  }
-  zip.deleteFile('ComicInfo.xml');
-  zip.addFile('ComicInfo.xml', Buffer.from(comicInfo({
-    series: input.meta?.series || input.meta?.title || '',
-    number: input.chapter.number,
-    title: input.chapter.title,
-    summary: input.meta?.summary,
-    author: input.meta?.author,
-    genres: input.meta?.genres,
-    web: input.meta?.url || input.chapter.sourceId,
-    status: input.meta?.status,
-    scanlator: input.chapter.scanlator,
-    contentRating: input.meta?.contentRating,
-    pages,
-  })));
+  // node-stream-zip reads the (untrusted) source archive; AdmZip stays for building the library copy,
+  // constructed empty. The guard forbids handing adm-zip an existing archive (see archiveCaps.ts).
   if (await realContainedPath(DL_ROOT, rel) !== abs) throw new Error('unsafe download path outside the library root');
   await mkdir(dirname(abs), { recursive: true });
   if (await realContainedPath(DL_ROOT, rel) !== abs) throw new Error('unsafe download path outside the library root');
-  await writeAtomic(abs, zip.toBuffer());
+  const tmp = join(dirname(abs), `.${basename(abs)}.${randomBytes(6).toString('hex')}.src`);
+  await writeFile(tmp, await readCapped(r, MAX_ARCHIVE_BYTES));
+  const srcZip = new StreamZip.async({ file: tmp });
+  let pages = 0;
+  try {
+    const entries = await srcZip.entries();
+    const files = Object.keys(entries).filter((name) => !entries[name].isDirectory && !/^comicinfo\.xml$/i.test(name));
+    const names = new Set(Object.keys(entries).map((name) => name.toLowerCase()));
+    pages = files.filter((name) => /\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(name)).length;
+    if (!pages) {
+      await reportFail(input.sourceId, 'down', 'archive holds no pages');
+      throw new Error('archive holds no pages');
+    }
+    const zip = new AdmZip();
+    for (const name of files) zip.addFile(name, await zipEntryCapped(srcZip, name));
+    for (const f of archived.files ?? []) {
+      if (names.has(f.name.toLowerCase())) continue;
+      const fr = await fetchFollowingPublic(f.url, { headers, signal: AbortSignal.timeout(45000) }, { exemptFirst: (t) => !!src.localImages });
+      // A sidecar that will not come is not a lost chapter: the archive itself is already in hand.
+      if (fr.ok) zip.addFile(f.name, await readCapped(fr, MAX_META_BYTES));
+    }
+    zip.addFile('ComicInfo.xml', Buffer.from(comicInfo({
+      series: input.meta?.series || input.meta?.title || '',
+      number: input.chapter.number,
+      title: input.chapter.title,
+      summary: input.meta?.summary,
+      author: input.meta?.author,
+      genres: input.meta?.genres,
+      web: input.meta?.url || input.chapter.sourceId,
+      status: input.meta?.status,
+      scanlator: input.chapter.scanlator,
+      contentRating: input.meta?.contentRating,
+      pages,
+    })));
+    await writeAtomic(abs, zip.toBuffer());
+  } finally {
+    await srcZip.close();
+    await unlink(tmp).catch(() => {});
+  }
   noteDownloaded(src.id);
   await reportOk(input.sourceId);
   void noteStage(input.sourceId, 'images', 'ok');
